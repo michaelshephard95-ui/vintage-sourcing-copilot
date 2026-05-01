@@ -16,6 +16,36 @@ const analysisSchema = z.object({
 
 export type ListingAnalysis = z.infer<typeof analysisSchema>;
 
+const MAX_IMAGE_BYTES = 4_000_000;
+
+/**
+ * Loads images on this server and returns data URLs. OpenAI often cannot fetch
+ * remote URLs (hotlink blocks, Wikimedia, some CDNs); base64 avoids that.
+ */
+async function fetchImageAsDataUrl(url: string): Promise<string | null> {
+  try {
+    const res = await fetch(url, {
+      signal: AbortSignal.timeout(25_000),
+      headers: {
+        Accept: "image/avif,image/webp,image/apng,image/*,*/*;q=0.8",
+        "User-Agent": "VintageSourcingCopilot/1.0 (listing analysis)",
+      },
+    });
+    if (!res.ok) return null;
+    const rawType = res.headers.get("content-type")?.split(";")[0]?.trim();
+    const buf = await res.arrayBuffer();
+    if (buf.byteLength === 0 || buf.byteLength > MAX_IMAGE_BYTES) return null;
+    const mime =
+      rawType && rawType.startsWith("image/")
+        ? rawType
+        : "image/jpeg";
+    const b64 = Buffer.from(buf).toString("base64");
+    return `data:${mime};base64,${b64}`;
+  } catch {
+    return null;
+  }
+}
+
 const SYSTEM = `You are an experienced vintage clothing and collectibles buyer helping a reseller decide whether to purchase an eBay listing.
 
 You will receive listing metadata and may see one or more listing images. Use both text and visuals when images are present.
@@ -47,7 +77,12 @@ export async function analyzeListing(
     .filter(Boolean)
     .join("\n");
 
-  const imageContent = listing.imageUrls.slice(0, 6).map((url) => ({
+  const imageUrls = listing.imageUrls.slice(0, 6);
+  const dataUrls = (
+    await Promise.all(imageUrls.map((u) => fetchImageAsDataUrl(u)))
+  ).filter((u): u is string => Boolean(u));
+
+  const imageContent = dataUrls.map((url) => ({
     type: "image_url" as const,
     image_url: { url, detail: "high" as const },
   }));
